@@ -1,0 +1,525 @@
+// This is your Prisma schema file for the debt collections management system
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// User and Role Management
+model User {
+  id            String   @id @default(cuid())
+  email         String   @unique
+  passwordHash  String
+  firstName     String
+  lastName      String
+  role          Role     @default(AGENT)
+  isActive      Boolean  @default(true)
+  lastLoginAt   DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  accounts      Account[]      @relation("AssignedAgent")
+  activities    ActivityLog[]
+  communications Communication[]
+  payments      Payment[]
+  auditLogs     AuditLog[]
+
+  @@index([email])
+  @@index([role])
+}
+
+enum Role {
+  ADMIN
+  MANAGER
+  AGENT
+  VIEWER
+}
+
+// Debtor Account Management
+model Account {
+  id                    String   @id @default(cuid())
+  accountNumber         String   @unique
+  originalCreditor      String?
+  currentCreditor       String
+  debtorFirstName       String
+  debtorLastName        String
+  debtorSsn             String?  // Encrypted in application layer
+  debtorDateOfBirth     DateTime?
+  debtorEmail           String?
+  debtorPhone           String
+  debtorAltPhone        String?
+  debtorAddress         Json     // Street, City, State, Zip
+  debtorAltAddress      Json?
+  
+  // Debt Information
+  originalBalance       Decimal  @db.Decimal(12, 2)
+  currentBalance        Decimal  @db.Decimal(12, 2)
+  interestRate          Decimal? @db.Decimal(5, 4)
+  fees                  Decimal  @default(0) @db.Decimal(12, 2)
+  lastPaymentAmount     Decimal? @db.Decimal(12, 2)
+  lastPaymentDate       DateTime?
+  
+  // Account Status
+  status                AccountStatus @default(ACTIVE)
+  placementDate         DateTime
+  chargeOffDate         DateTime?
+  statuteOfLimitations  DateTime?
+  
+  // Compliance Flags
+  isCeaseAndDesist      Boolean  @default(false)
+  ceaseAndDesistDate    DateTime?
+  isDisputed            Boolean  @default(false)
+  disputeDate           DateTime?
+  disputeReason         String?
+  isBankruptcy          Boolean  @default(false)
+  bankruptcyDate        DateTime?
+  bankruptcyType        String?
+  
+  // Assignment
+  assignedAgentId       String?
+  assignedAgent         User?    @relation("AssignedAgent", fields: [assignedAgentId], references: [id])
+  
+  // Timestamps
+  createdAt             DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+  
+  // Relations
+  contacts              Contact[]
+  communications        Communication[]
+  payments              Payment[]
+  paymentPlans          PaymentPlan[]
+  documents             Document[]
+  activities            ActivityLog[]
+  disputes              Dispute[]
+  validationLetters     ValidationLetter[]
+
+  @@index([accountNumber])
+  @@index([status])
+  @@index([assignedAgentId])
+  @@index([isCeaseAndDesist])
+  @@index([isDisputed])
+  @@index([placementDate])
+}
+
+enum AccountStatus {
+  ACTIVE
+  IN_PAYMENT_PLAN
+  SETTLED
+  DISPUTED
+  BANKRUPTCY
+  CEASE_AND_DESIST
+  CLOSED
+  WRITTEN_OFF
+}
+
+// Contact Information
+model Contact {
+  id            String   @id @default(cuid())
+  accountId     String
+  account       Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  
+  type          ContactType
+  firstName     String?
+  lastName      String?
+  relationship  String?  // Spouse, Parent, Employer, etc.
+  phone         String
+  email         String?
+  address       Json?
+  isPreferred   Boolean  @default(false)
+  notes         String?
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([accountId])
+}
+
+enum ContactType {
+  DEBTOR
+  SPOUSE
+  FAMILY
+  EMPLOYER
+  REFERENCE
+  OTHER
+}
+
+// Do Not Contact List
+model DoNotContact {
+  id            String   @id @default(cuid())
+  phone         String   @unique
+  email         String?  @unique
+  reason        String
+  source        String   // Account ID or manual entry
+  notes         String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([phone])
+  @@index([email])
+}
+
+// Communication Logging
+model Communication {
+  id            String   @id @default(cuid())
+  accountId     String
+  account       Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  
+  type          CommunicationType
+  direction     CommunicationDirection
+  channel       CommunicationChannel
+  
+  // Contact Information
+  phoneNumber   String?
+  emailAddress  String?
+  
+  // Communication Details
+  subject       String?
+  body          String?  @db.Text
+  duration      Int?     // For calls, in seconds
+  outcome       String?
+  notes         String?  @db.Text
+  
+  // Compliance
+  disclosures   Json?    // Array of disclosures provided
+  consentGiven  Boolean?
+  optOutRequest Boolean  @default(false)
+  
+  // Metadata
+  initiatedBy   String
+  user          User     @relation(fields: [initiatedBy], references: [id])
+  timestamp     DateTime @default(now())
+  
+  // Call-specific
+  callTime      DateTime? // Actual time of call
+  timeZone      String?
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([accountId])
+  @@index([type])
+  @@index([timestamp])
+  @@index([initiatedBy])
+}
+
+enum CommunicationType {
+  CALL
+  EMAIL
+  SMS
+  LETTER
+  VOICEMAIL
+}
+
+enum CommunicationDirection {
+  OUTBOUND
+  INBOUND
+}
+
+enum CommunicationChannel {
+  PHONE
+  EMAIL
+  SMS
+  MAIL
+  PORTAL
+}
+
+// Payment Processing
+model Payment {
+  id            String   @id @default(cuid())
+  accountId     String
+  account       Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  
+  paymentPlanId String?
+  paymentPlan   PaymentPlan? @relation(fields: [paymentPlanId], references: [id])
+  
+  amount        Decimal  @db.Decimal(12, 2)
+  paymentMethod PaymentMethod
+  paymentType   PaymentType
+  status        PaymentStatus @default(PENDING)
+  
+  // Payment Details
+  checkNumber   String?
+  cardLast4     String?
+  achAccount    String?
+  processor     String?  // Stripe, ACH, etc.
+  transactionId String?
+  
+  // Dates
+  scheduledDate DateTime
+  processedDate DateTime?
+  failedDate    DateTime?
+  failureReason String?
+  
+  // Metadata
+  processedBy   String?
+  user          User?    @relation(fields: [processedBy], references: [id])
+  notes         String?
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([accountId])
+  @@index([paymentPlanId])
+  @@index([status])
+  @@index([scheduledDate])
+}
+
+enum PaymentMethod {
+  ACH
+  CREDIT_CARD
+  DEBIT_CARD
+  CHECK
+  MONEY_ORDER
+  WIRE_TRANSFER
+  CASH
+}
+
+enum PaymentType {
+  ONE_TIME
+  RECURRING
+  SETTLEMENT
+  PAYMENT_PLAN
+}
+
+enum PaymentStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+  CANCELLED
+  REFUNDED
+}
+
+// Payment Plans
+model PaymentPlan {
+  id            String   @id @default(cuid())
+  accountId     String
+  account       Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  
+  name          String
+  totalAmount   Decimal  @db.Decimal(12, 2)
+  amountPaid    Decimal  @default(0) @db.Decimal(12, 2)
+  installmentAmount Decimal @db.Decimal(12, 2)
+  frequency     PaymentFrequency
+  startDate     DateTime
+  endDate       DateTime?
+  numberOfPayments Int
+  paymentsMade  Int      @default(0)
+  
+  status        PaymentPlanStatus @default(ACTIVE)
+  isSettlement  Boolean  @default(false)
+  settlementTerms String? @db.Text
+  
+  // Auto-pay
+  autoPayEnabled Boolean @default(false)
+  autoPayMethod  PaymentMethod?
+  autoPayDetails Json?
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  
+  // Relations
+  payments      Payment[]
+
+  @@index([accountId])
+  @@index([status])
+}
+
+enum PaymentFrequency {
+  DAILY
+  WEEKLY
+  BIWEEKLY
+  MONTHLY
+  QUARTERLY
+}
+
+enum PaymentPlanStatus {
+  ACTIVE
+  COMPLETED
+  DEFAULTED
+  CANCELLED
+}
+
+// Documents
+model Document {
+  id            String   @id @default(cuid())
+  accountId     String
+  account       Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  
+  name          String
+  type          DocumentType
+  filePath      String
+  fileSize      Int
+  mimeType      String
+  description   String?
+  
+  uploadedBy    String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([accountId])
+  @@index([type])
+}
+
+enum DocumentType {
+  CONTRACT
+  STATEMENT
+  SETTLEMENT_AGREEMENT
+  VALIDATION_LETTER
+  DISPUTE_RESPONSE
+  COURT_DOCUMENT
+  OTHER
+}
+
+// Dispute Management
+model Dispute {
+  id            String   @id @default(cuid())
+  accountId     String
+  account       Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  
+  type          DisputeType
+  reason        String   @db.Text
+  status        DisputeStatus @default(OPEN)
+  receivedDate  DateTime
+  responseDate  DateTime?
+  resolution    String?  @db.Text
+  
+  // Validation
+  validationLetterSent Boolean @default(false)
+  validationLetterDate DateTime?
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([accountId])
+  @@index([status])
+}
+
+enum DisputeType {
+  IDENTITY_THEFT
+  NOT_MY_DEBT
+  ALREADY_PAID
+  INCORRECT_AMOUNT
+  STATUTE_OF_LIMITATIONS
+  OTHER
+}
+
+enum DisputeStatus {
+  OPEN
+  INVESTIGATING
+  RESOLVED
+  CLOSED
+}
+
+// Validation Letters
+model ValidationLetter {
+  id            String   @id @default(cuid())
+  accountId     String
+  account       Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  
+  sentDate      DateTime
+  method        String   // Mail, Email, etc.
+  trackingNumber String?
+  receivedDate  DateTime?
+  content       String?  @db.Text
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([accountId])
+  @@index([sentDate])
+}
+
+// Activity Logging (Audit Trail)
+model ActivityLog {
+  id            String   @id @default(cuid())
+  accountId     String?
+  account       Account? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  
+  userId        String
+  user          User     @relation(fields: [userId], references: [id])
+  
+  action        String
+  entityType    String
+  entityId      String?
+  changes       Json?    // Before/after state
+  ipAddress     String?
+  userAgent     String?
+  
+  createdAt     DateTime @default(now())
+
+  @@index([accountId])
+  @@index([userId])
+  @@index([action])
+  @@index([createdAt])
+}
+
+// Audit Log (System-level)
+model AuditLog {
+  id            String   @id @default(cuid())
+  userId        String?
+  user          User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  
+  action        String
+  resource      String
+  resourceId    String?
+  details       Json?
+  ipAddress     String?
+  userAgent     String?
+  severity      AuditSeverity @default(INFO)
+  
+  createdAt     DateTime @default(now())
+
+  @@index([userId])
+  @@index([action])
+  @@index([createdAt])
+  @@index([severity])
+}
+
+enum AuditSeverity {
+  INFO
+  WARNING
+  ERROR
+  CRITICAL
+}
+
+// Email Templates
+model EmailTemplate {
+  id            String   @id @default(cuid())
+  name          String   @unique
+  subject       String
+  body          String   @db.Text
+  category      String
+  mergeFields   Json     // Array of available merge fields
+  disclosures   Json     // Required disclosures for this template
+  isActive      Boolean  @default(true)
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([category])
+  @@index([isActive])
+}
+
+// SMS Templates
+model SmsTemplate {
+  id            String   @id @default(cuid())
+  name          String   @unique
+  message       String   @db.Text
+  category      String
+  mergeFields   Json
+  disclosures   Json
+  isActive      Boolean  @default(true)
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([category])
+  @@index([isActive])
+}
+
